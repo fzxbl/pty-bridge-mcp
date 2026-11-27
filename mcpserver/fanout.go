@@ -3,7 +3,9 @@ package mcpserver
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -98,6 +100,15 @@ func queryPeerList(host string, hdr http.Header) []map[string]string {
 		return nil
 	}
 	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, peerListMaxBytes))
+	if err != nil {
+		return nil
+	}
+	// 宿主的 streamable handler 未开 JSONResponse 时（如 Stateless 模式的嵌入宿主），
+	// tools/call 以 text/event-stream 回复：取最后一条 data: 行作为 JSON-RPC 消息。
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		respBody = lastSSEData(respBody)
+	}
 	var parsed struct {
 		Result struct {
 			StructuredContent struct {
@@ -105,8 +116,30 @@ func queryPeerList(host string, hdr http.Header) []map[string]string {
 			} `json:"structuredContent"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return nil
 	}
 	return parsed.Result.StructuredContent.Sessions
+}
+
+// peerListMaxBytes 是单个 peer 的 terminal_list 响应读取上限。
+const peerListMaxBytes = 4 << 20
+
+// lastSSEData 返回 SSE 流里最后一个事件的 data 内容（多行 data 按规范以换行拼接）。
+func lastSSEData(b []byte) []byte {
+	var last, cur []string
+	for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+		switch {
+		case line == "":
+			if len(cur) > 0 {
+				last, cur = cur, nil
+			}
+		case strings.HasPrefix(line, "data:"):
+			cur = append(cur, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+		}
+	}
+	if len(cur) > 0 {
+		last = cur
+	}
+	return []byte(strings.Join(last, "\n"))
 }

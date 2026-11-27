@@ -597,3 +597,25 @@ func TestExitReasonDropsInitScriptEcho(t *testing.T) {
 		t.Fatalf("reason = %q", got)
 	}
 }
+
+// TestSendExitReturnsPromptlyWithDefaultWait 回归：Send("exit") 让首进程退出时，等待循环应发现
+// 进程已死立即返回 dead，而不是干等 waitSettled 到默认 30s 超时。
+func TestSendExitReturnsPromptlyWithDefaultWait(t *testing.T) {
+	id, err := OpenLocalForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Close(id)
+	deadline := time.Now().Add(10 * time.Second)
+	for Status(id).State != "idle" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	start := time.Now()
+	env := Send(id, "exit", 0)
+	if el := time.Since(start); el > 3*time.Second {
+		t.Fatalf("send exit took %v, want prompt return", el)
+	}
+	if env.State != "dead" {
+		t.Fatalf("send exit state = %q, want dead", env.State)
+	}
+}

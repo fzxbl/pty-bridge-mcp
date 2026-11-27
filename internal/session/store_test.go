@@ -36,3 +36,20 @@ func TestDecodeOwnerlessID(t *testing.T) {
 		t.Fatalf("ownerless decode got (%q,%q)", tok, uuid)
 	}
 }
+
+// TestDeadSessionsDoNotConsumeSlots 回归：留在 store 里供读取原因的 dead 会话不占并发名额，
+// 否则反复失败的 open 会在 idle GC 回收前占满 max_sessions。
+func TestDeadSessionsDoNotConsumeSlots(t *testing.T) {
+	InitStore(1)
+	dead := &Session{ID: "dead-1"}
+	if !theStore.add(dead) {
+		t.Fatal("first add should succeed")
+	}
+	dead.setStatus("dead", "process exited before ready: x")
+	if !theStore.add(&Session{ID: "live-1"}) {
+		t.Fatal("a dead session must not consume the only slot")
+	}
+	if theStore.add(&Session{ID: "live-2"}) {
+		t.Fatal("live sessions must still be capped")
+	}
+}

@@ -175,6 +175,10 @@ func waitSettled(proc *pty.ProcSession, deadline time.Time) {
 	quiet := time.Duration(config.Get().QuietWindowMs) * time.Millisecond
 	for time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
+		// 进程已退出（如输入了 exit）：不会再有提示符，等下去只会耗到超时。
+		if proc.IsDead() {
+			return
+		}
 		if time.Since(proc.LastByteTime()) >= quiet {
 			if _, _, _, ok := interp.DetectPromptAtTail(proc.Tail(4096)); ok {
 				return

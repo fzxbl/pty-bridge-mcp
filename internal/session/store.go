@@ -259,7 +259,8 @@ func (s *store) add(sess *Session) bool {
 	defer s.mu.Unlock()
 	active := 0
 	for _, existing := range s.m {
-		if status, _ := existing.snapshotStatus(); status != "closed" {
+		// dead 会话留在 store 里只为让调用方读到失败原因，不再占用子进程，故不计入并发名额。
+		if status, _ := existing.snapshotStatus(); status != "closed" && status != "dead" {
 			active++
 		}
 	}

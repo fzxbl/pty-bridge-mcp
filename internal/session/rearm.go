@@ -146,6 +146,9 @@ func waitForShellPromptSince(proc *pty.ProcSession, since int64, deadline time.T
 	quiet := time.Duration(config.Get().QuietWindowMs) * time.Millisecond
 	for time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
+		if proc.IsDead() { // 进程已退出：不会再有提示符
+			return
+		}
 		seg := proc.Since(since)
 		if _, _, _, ok := interp.DetectPromptAtTail(seg); ok || looksLikeShellPrompt(seg) {
 			return

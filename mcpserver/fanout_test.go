@@ -45,3 +45,17 @@ func TestPeerProviderOverridesStatic(t *testing.T) {
 		t.Fatalf("provider live update = %v", got)
 	}
 }
+
+// TestFanoutAggregatesSSEPeer 验证 peer 以 text/event-stream 回复（宿主的 streamable handler 未开
+// JSONResponse，如 mcp-toolify 的 Stateless 模式）时也能解析出会话。
+func TestFanoutAggregatesSSEPeer(t *testing.T) {
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"sessions\":[{\"session_id\":\"peer~s9\",\"status\":\"ready\"}]}}}\n\n"))
+	}))
+	defer peer.Close()
+	got := fanoutList(nil, []string{peer.URL[len("http://"):]}, http.Header{})
+	if len(got) != 1 || got[0]["session_id"] != "peer~s9" {
+		t.Fatalf("aggregated = %v, want the SSE peer's session", got)
+	}
+}
