@@ -77,7 +77,7 @@ func TestRegisterToolsSchemas(t *testing.T) {
 		}
 	}()
 	srv := mcp.NewServer(&mcp.Implementation{Name: "terminal-mcp-test", Version: "test"}, nil)
-	registerTools(srv, audit.New(io.Discard))
+	registerTools(srv, audit.New(io.Discard), Options{})
 }
 
 func TestFanoutListStripsCapabilities(t *testing.T) {
@@ -101,7 +101,7 @@ func TestSessionCapabilityIsNeverAudited(t *testing.T) {
 func TestExploreToolSchemaSplit(t *testing.T) {
 	ctx := context.Background()
 	srv := mcp.NewServer(&mcp.Implementation{Name: "terminal-mcp-test", Version: "test"}, nil)
-	registerTools(srv, audit.New(io.Discard))
+	registerTools(srv, audit.New(io.Discard), Options{})
 
 	ct, st := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, st, nil)

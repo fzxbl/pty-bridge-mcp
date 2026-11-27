@@ -35,8 +35,7 @@ func Init(configPath string) {
 //
 // auditWriter receives JSON audit log entries (nil = discard).
 func RegisterTools(server *mcp.Server, auditWriter io.Writer) {
-	a := audit.New(discardIfNil(auditWriter))
-	registerTools(server, a)
+	RegisterToolsWith(server, auditWriter, Options{})
 }
 
 // NewHTTPHandler returns an http.Handler that serves the MCP Streamable HTTP
@@ -57,7 +56,7 @@ func NewHTTPHandler(auditWriter io.Writer) http.Handler {
 // 返回 Streamable HTTP handler，并包一层中间件注入调用方 IP 供 per-tool 审计使用。
 func newMCPStreamableHandler(a *audit.Logger) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion}, nil)
-	registerTools(server, a)
+	registerTools(server, a, Options{})
 	h := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},

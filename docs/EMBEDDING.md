@@ -24,6 +24,8 @@ go get github.com/fzxbl/terminal-mcp
 | --- | --- |
 | `Init(configPath string)` | Load config (`""` = defaults) and initialize the session pool. Call once at startup, before anything else. |
 | `RegisterTools(server *mcp.Server, auditWriter io.Writer)` | Register all `terminal_*` tools onto your official-SDK server. `auditWriter` may be `nil` (no audit; e.g. when the host already logs tool calls). |
+| `RegisterToolsWith(server *mcp.Server, auditWriter io.Writer, opts Options)` | Like `RegisterTools`, but driven by `Options`: when `AddTool` is set, each tool is handed to the host for registration (for frameworks with their own registration entry point — see "Hosts with their own tool registry"); when `DisableLocal` is true, `terminal_open` only accepts `mode=ssh` and its schema has no `command`. The zero value `Options{}` behaves exactly like `RegisterTools`. |
+| `OpenCommand(name string, args []string, owner string) (map[string]string, error)` | Let the host open a PTY session running a controlled program; returns the same map as `terminal_open`. argv is not parsed by a shell, and `terminal_control(hard)` reopens with the same argv. It is a Go API, not an MCP tool, and is **not** subject to `disable_local_mode` / `DisableLocal` (see "Host-opened sessions"). |
 | `SetPublicBaseURL(base string)` | Set the outward entry used to build `terminal_url`, e.g. `https://mcp.example.com`. The mount prefix belongs solely to `MountWebTerminal`. **A domain or VIP is fine**: the mounted web terminal carries its owner in the path, so any node receiving the request reverse-proxies it to the owner. A trailing `/` is trimmed; a missing scheme defaults to `http://`. Empty restores the `listen_addr`-based default. Concurrency-safe. |
 | `SetSelfAddr(hostPort string)` | Set this node's **directly dialable** `host:port`. It is encoded into `session_id` and used only for node-to-node forwarding — never in outward text. Defaults to a value derived from `listen_addr` (a wildcard host resolves to the machine IP). Orthogonal to `SetPublicBaseURL`; call order is irrelevant. |
 | `WithSessionRouting(next http.Handler) http.Handler` | Wrap the **MCP handler**: when the `session_id` in a `tools/call` belongs to another node, the whole request is proxied there. |
@@ -107,6 +109,43 @@ log.Fatal(http.ListenAndServe(":8900", h))
   or VIP is fine and it does **not** affect the path prefix.
 - **node dial address** — set via `SetSelfAddr` (node-to-node forwarding only);
   auto-detected by default. The two never affect each other.
+
+## Hosts with their own tool registry (`RegisterToolsWith`)
+
+Some host frameworks require tools to be registered through their own entry point (e.g. to
+record labels used for token admission) and reject tools added directly with `mcp.AddTool`.
+Use `Options.AddTool` to hand registration to the host: terminal-mcp passes a `*mcp.Tool` with
+complete Name/Description/InputSchema/OutputSchema and an `mcp.ToolHandler` that does its own
+decoding, structured output and error reporting, so the host just forwards it. With
+mcp-toolify:
+
+```go
+mcpserver.RegisterToolsWith(s, auditWriter, mcpserver.Options{
+    DisableLocal: true, // expose ssh only; the host's own controlled sessions use OpenCommand
+    AddTool: func(t *mcp.Tool, h mcp.ToolHandler) {
+        toolify.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+            r, err := h(ctx, req)
+            return r, nil, err
+        }, "terminal", map[string]string{"capability": "write", "risk": "high"})
+    },
+})
+```
+
+The host's generic `AddTool` validates arguments against the provided InputSchema; the
+terminal-mcp handler reads `req.Params.Arguments` itself, so the adapter ignores the decoded map.
+
+## Host-opened sessions (`OpenCommand`)
+
+When the host wants a **controlled program** as the session's first process (e.g. a bridge
+subcommand of its own binary that connects the PTY to a remote terminal WebSocket) without
+exposing arbitrary local commands, open the session with `OpenCommand` and turn off the public
+local mode with `DisableLocal`. The resulting session is identical to one from `terminal_open`:
+callers use the returned `session_id`/`session_key` with `terminal_status`/`terminal_send`/…,
+and the web terminal and cross-node routing work as usual.
+
+Security boundary: `OpenCommand` does no filtering; the host is responsible for the argv. Never
+splice unvalidated external input into the program name; pass external input only as separate
+argv elements (no shell parsing, no re-expansion).
 
 ## Authorization (important)
 

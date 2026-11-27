@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -21,6 +22,12 @@ type openInput struct {
 	Mode    string `json:"mode" jsonschema:"session mode: \"local\" (spawn a shell/command on this host) or \"ssh\" (ssh into host and run bash)"`
 	Command string `json:"command,omitempty" jsonschema:"local mode only: optional command to run instead of the default shell; ignored for ssh mode"`
 	Host    string `json:"host,omitempty" jsonschema:"ssh mode only: target host to ssh into; required when mode=ssh, ignored for local mode"`
+}
+
+// sshOpenInput 是 DisableLocal 时 terminal_open 的入参：只有 ssh，不暴露 command。
+type sshOpenInput struct {
+	Mode string `json:"mode" jsonschema:"session mode; only \"ssh\" is available on this server (ssh into host and run bash)"`
+	Host string `json:"host,omitempty" jsonschema:"target host to ssh into (host, user@host, IP or [IPv6]); required for ssh; must not start with '-'"`
 }
 
 type sendInput struct {
@@ -165,24 +172,17 @@ func resolveDesc(name string) string {
 // registerTools 在给定 server 上注册全部 terminal_* 工具。
 // 每个 handler 计算结果后调用 audit.Logger 记录一条审计。CallerIP 从 HTTP 请求头解析
 // （官方 SDK 通过 CallToolRequest.Extra.Header 把 HTTP header 透传给每个工具 handler）。
-func registerTools(server *mcp.Server, a *audit.Logger) {
-	mcp.AddTool(server, &mcp.Tool{Name: "terminal_open", Description: resolveDesc("terminal_open")},
-		func(_ context.Context, req *mcp.CallToolRequest, in openInput) (*mcp.CallToolResult, map[string]string, error) {
-			owner := mcpUser(reqHeader(req))
-			res, err := session.Open(in.Mode, in.Command, in.Host, owner)
-			e := baseEntry(req, "terminal_open", map[string]any{
-				"mode": in.Mode, "host": in.Host, "command": in.Command,
+func registerTools(server *mcp.Server, a *audit.Logger, o Options) {
+	if o.DisableLocal {
+		registerSSHOnlyOpen(server, a, o)
+	} else {
+		addTool(server, o, &mcp.Tool{Name: "terminal_open", Description: resolveDesc("terminal_open")},
+			func(ctx context.Context, req *mcp.CallToolRequest, in openInput) (*mcp.CallToolResult, map[string]string, error) {
+				return openTool(a, req, in)
 			})
-			if err != nil {
-				e.Error = err.Error()
-			} else {
-				e.State = res["state"]
-			}
-			a.Log(e)
-			return nil, res, err
-		})
+	}
 
-	mcp.AddTool(server, &mcp.Tool{Name: "terminal_send", Description: resolveDesc("terminal_send")},
+	addTool(server, o, &mcp.Tool{Name: "terminal_send", Description: resolveDesc("terminal_send")},
 		func(_ context.Context, req *mcp.CallToolRequest, in sendInput) (*mcp.CallToolResult, session.Envelope, error) {
 			if !session.Authorize(in.SessionID, in.SessionKey) {
 				env := session.Envelope{State: "dead", Error: "session not found"}
@@ -196,7 +196,7 @@ func registerTools(server *mcp.Server, a *audit.Logger) {
 			return nil, env, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "terminal_output", Description: resolveDesc("terminal_output")},
+	addTool(server, o, &mcp.Tool{Name: "terminal_output", Description: resolveDesc("terminal_output")},
 		func(_ context.Context, req *mcp.CallToolRequest, in outputInput) (*mcp.CallToolResult, session.Envelope, error) {
 			if !session.Authorize(in.SessionID, in.SessionKey) {
 				env := session.Envelope{State: "dead", Error: "session not found"}
@@ -210,7 +210,7 @@ func registerTools(server *mcp.Server, a *audit.Logger) {
 			return nil, env, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "terminal_explore", Description: resolveDesc("terminal_explore")},
+	addTool(server, o, &mcp.Tool{Name: "terminal_explore", Description: resolveDesc("terminal_explore")},
 		func(_ context.Context, req *mcp.CallToolRequest, in exploreInput) (*mcp.CallToolResult, session.Envelope, error) {
 			if !session.Authorize(in.SessionID, in.SessionKey) {
 				env := session.Envelope{State: "dead", Error: "session not found"}
@@ -228,7 +228,7 @@ func registerTools(server *mcp.Server, a *audit.Logger) {
 			return nil, env, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "terminal_control", Description: resolveDesc("terminal_control")},
+	addTool(server, o, &mcp.Tool{Name: "terminal_control", Description: resolveDesc("terminal_control")},
 		func(_ context.Context, req *mcp.CallToolRequest, in controlInput) (*mcp.CallToolResult, session.Envelope, error) {
 			if !session.Authorize(in.SessionID, in.SessionKey) {
 				env := session.Envelope{State: "dead", Error: "session not found"}
@@ -242,7 +242,7 @@ func registerTools(server *mcp.Server, a *audit.Logger) {
 			return nil, env, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "terminal_status", Description: resolveDesc("terminal_status")},
+	addTool(server, o, &mcp.Tool{Name: "terminal_status", Description: resolveDesc("terminal_status")},
 		func(_ context.Context, req *mcp.CallToolRequest, in sessionIDInput) (*mcp.CallToolResult, session.Envelope, error) {
 			if !session.Authorize(in.SessionID, in.SessionKey) {
 				env := session.Envelope{State: "dead", Error: "session not found"}
@@ -254,7 +254,7 @@ func registerTools(server *mcp.Server, a *audit.Logger) {
 			return nil, env, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "terminal_close", Description: resolveDesc("terminal_close")},
+	addTool(server, o, &mcp.Tool{Name: "terminal_close", Description: resolveDesc("terminal_close")},
 		func(_ context.Context, req *mcp.CallToolRequest, in sessionIDInput) (*mcp.CallToolResult, session.Envelope, error) {
 			if !session.Authorize(in.SessionID, in.SessionKey) {
 				env := session.Envelope{State: "dead"}
@@ -266,7 +266,7 @@ func registerTools(server *mcp.Server, a *audit.Logger) {
 			return nil, env, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "terminal_list", Description: resolveDesc("terminal_list")},
+	addTool(server, o, &mcp.Tool{Name: "terminal_list", Description: resolveDesc("terminal_list")},
 		func(_ context.Context, req *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, listOutput, error) {
 			local := session.List()
 			var all []map[string]string
@@ -279,6 +279,42 @@ func registerTools(server *mcp.Server, a *audit.Logger) {
 			e.Bytes = len(all)
 			a.Log(e)
 			return nil, listOutput{Sessions: all}, nil
+		})
+}
+
+// openTool 执行 terminal_open 并记审计（两种 open 注册方式共用）。
+func openTool(a *audit.Logger, req *mcp.CallToolRequest, in openInput) (*mcp.CallToolResult, map[string]string, error) {
+	owner := mcpUser(reqHeader(req))
+	res, err := session.Open(in.Mode, in.Command, in.Host, owner)
+	e := baseEntry(req, "terminal_open", map[string]any{
+		"mode": in.Mode, "host": in.Host, "command": in.Command,
+	})
+	if err != nil {
+		e.Error = err.Error()
+	} else {
+		e.State = res["state"]
+	}
+	a.Log(e)
+	return nil, res, err
+}
+
+// errLocalDisabled 是 DisableLocal 时 terminal_open 拒绝非 ssh 模式的原因。
+const errLocalDisabled = "local mode is not available on this server; use mode=ssh"
+
+// descSSHOnly 追加在 DisableLocal 时 terminal_open 描述末尾。
+const descSSHOnly = " On this server only mode=ssh is available; local shells cannot be opened."
+
+// registerSSHOnlyOpen 注册只接受 ssh 的 terminal_open（DisableLocal）。
+func registerSSHOnlyOpen(server *mcp.Server, a *audit.Logger, o Options) {
+	addTool(server, o, &mcp.Tool{Name: "terminal_open", Description: resolveDesc("terminal_open") + descSSHOnly},
+		func(_ context.Context, req *mcp.CallToolRequest, in sshOpenInput) (*mcp.CallToolResult, map[string]string, error) {
+			if in.Mode != "ssh" {
+				e := baseEntry(req, "terminal_open", map[string]any{"mode": in.Mode, "host": in.Host})
+				e.Error = errLocalDisabled
+				a.Log(e)
+				return nil, nil, fmt.Errorf("%s", errLocalDisabled)
+			}
+			return openTool(a, req, openInput{Mode: "ssh", Host: in.Host})
 		})
 }
 

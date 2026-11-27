@@ -23,6 +23,8 @@ go get github.com/fzxbl/terminal-mcp
 | --- | --- |
 | `Init(configPath string)` | 加载配置（`""` 用默认值）并初始化会话池。启动时最先调用一次。 |
 | `RegisterTools(server *mcp.Server, auditWriter io.Writer)` | 把全部 `terminal_*` 工具注册到你的官方 SDK server。`auditWriter` 可传 `nil`（不记审计，例如宿主已记录工具调用）。 |
+| `RegisterToolsWith(server *mcp.Server, auditWriter io.Writer, opts Options)` | 同 `RegisterTools`，但按 `Options` 注册：`AddTool` 非 nil 时每个工具交给宿主注册（接入有自己注册入口的框架，见「接入带准入的宿主框架」）；`DisableLocal` 为 true 时 `terminal_open` 只接受 `mode=ssh`、schema 不含 `command`。零值 `Options{}` 与 `RegisterTools` 完全一致。 |
+| `OpenCommand(name string, args []string, owner string) (map[string]string, error)` | 宿主用受控程序开一个 PTY 会话，返回值同 `terminal_open`。argv 不经 shell 解析，`terminal_control(hard)` 按同一 argv 重开。是 Go API 而非 MCP 工具，**不受** `disable_local_mode` / `DisableLocal` 约束（见「宿主自开会话」）。 |
 | `SetPublicBaseURL(base string)` | 设置 `terminal_url` 的对外入口，如 `https://mcp.example.com`。挂载前缀只能交给 `MountWebTerminal`。**可以是域名/VIP**：已挂载网页终端的属主在路径里，落到任意节点都会反代到属主。末尾 `/` 会去掉、缺 scheme 按 `http://` 补。传空恢复按 `listen_addr` 推导。并发安全。 |
 | `SetSelfAddr(hostPort string)` | 设置本节点**直连** `host:port`：编码进 `session_id`，只用于节点间反代拨号，不进任何对外文本。未设置时按 `listen_addr` 推导（通配 host 换成本机 IP）。与 `SetPublicBaseURL` 正交，顺序无关。 |
 | `WithSessionRouting(next http.Handler) http.Handler` | 包裹 **MCP handler**：`tools/call` 里的 `session_id` 属主非本机时整条反代过去。 |
@@ -100,6 +102,38 @@ log.Fatal(http.ListenAndServe(":8900", h))
   `<prefix>/view/terminal/`，并从同一个 `prefix` 推导网页前端路径、`terminal_url` 与多节点属主路由。
 - **对外入口** —— 用 `SetPublicBaseURL` 指定（拼 `terminal_url` 用），可为域名/VIP。
 - **节点直连地址** —— 用 `SetSelfAddr` 指定（只用于节点间反代），默认自动探测。两者互不影响。
+
+## 接入带准入的宿主框架（`RegisterToolsWith`）
+
+有的宿主框架要求工具经它自己的入口注册（例如登记 labels 供 token 准入判定），直接 `mcp.AddTool`
+注册的工具会被它拒绝。用 `Options.AddTool` 把注册交给宿主：terminal-mcp 交出带完整
+Name/Description/InputSchema/OutputSchema 的 `*mcp.Tool` 和一个自行完成解码、结构化输出、
+错误回传的 `mcp.ToolHandler`，宿主原样转交即可。以 mcp-toolify 为例：
+
+```go
+mcpserver.RegisterToolsWith(s, auditWriter, mcpserver.Options{
+    DisableLocal: true, // 对外只开放 ssh；宿主自己的受控会话走 OpenCommand
+    AddTool: func(t *mcp.Tool, h mcp.ToolHandler) {
+        toolify.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+            r, err := h(ctx, req)
+            return r, nil, err
+        }, "terminal", map[string]string{"capability": "write", "risk": "high"})
+    },
+})
+```
+
+宿主的泛型 `AddTool` 会按交出的 InputSchema 校验参数；terminal-mcp 的 handler 直接读
+`req.Params.Arguments`，因此适配函数忽略解码出的 map。
+
+## 宿主自开会话（`OpenCommand`）
+
+宿主想让某个**受控程序**作为会话首进程（例如自身二进制的桥接子命令，把 PTY 接到一条远程终端
+WebSocket 上），同时不对外开放任意本地命令时，用 `OpenCommand` 开会话，再用 `DisableLocal`
+关掉对外的 local 模式。会话开出后与 `terminal_open` 的会话完全相同：调用方用返回的
+`session_id`/`session_key` 走 `terminal_status`/`terminal_send`/…，网页终端与跨节点路由照常。
+
+安全边界：`OpenCommand` 不做任何过滤，argv 的可信由宿主负责。不要把未经校验的外部输入拼进
+程序名；外部输入只应作为独立的 argv 元素传入（不经 shell 解析，不会被二次展开）。
 
 ## 鉴权（重要）
 

@@ -133,7 +133,7 @@ if err := mcpserver.MountWebTerminal("/mcp", func(pattern string, h http.Handler
 }
 ```
 
-`/mcp` 路径由你决定；网页终端通过 `MountWebTerminal(prefix, mount)` 和 MCP 端点共用同一个前缀，模块据此一次性推导路由、`terminal_url` 与跨副本转发目标。工具描述也可用配置文件 `[tool_descriptions]` 覆盖（优先级：`SetToolDescriptions` > 配置文件 > 内置默认）。完整公开 API、共用 `/mcp` 的接入范式、路径约定、鉴权注意事项与配置说明见 **[docs/EMBEDDING.zh-CN.md](docs/EMBEDDING.zh-CN.md)**。
+`/mcp` 路径由你决定；网页终端通过 `MountWebTerminal(prefix, mount)` 和 MCP 端点共用同一个前缀，模块据此一次性推导路由、`terminal_url` 与跨副本转发目标。工具描述也可用配置文件 `[tool_descriptions]` 覆盖（优先级：`SetToolDescriptions` > 配置文件 > 内置默认）。宿主框架要求工具经自己的入口注册（如登记 labels 做 token 准入）时用 `RegisterToolsWith`；宿主要以受控程序开会话、同时不对外开放 local 模式时用 `OpenCommand` + `DisableLocal`。完整公开 API、共用 `/mcp` 的接入范式、路径约定、鉴权注意事项与配置说明见 **[docs/EMBEDDING.zh-CN.md](docs/EMBEDDING.zh-CN.md)**。
 
 ## 分布式部署与横向扩展
 
