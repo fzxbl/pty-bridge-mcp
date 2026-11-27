@@ -112,6 +112,13 @@ func startSession(id, host, mode, name string, args []string, owner, capability 
 		}
 		deadline := time.Now().Add(to)
 		for time.Now().Before(deadline) {
+			// 子进程在就绪前就退出（如自定义命令启动失败）：立即置 dead 并保留最后输出作原因，
+			// 不干等就绪超时。会话留在 store 中，调用方经 terminal_status 能读到原因，
+			// 之后由 terminal_close 或 idle GC 回收。
+			if proc.IsDead() {
+				sess.setStatus("dead", "process exited before ready: "+exitReason(proc.ExitTail()))
+				return
+			}
 			if _, _, _, ok := interp.DetectPromptAtTail(proc.Tail(4096)); ok {
 				// 初始化脚本（哨兵 PS1 + 资源限制 ulimit + init_commands）的回显属布哨噪声，对模型透明：
 				// 把 base/delivered 设到最后一个提示符行首，tail/since_last 都读不到它之前的 ulimit，
@@ -593,7 +600,26 @@ func Status(id string) Envelope {
 		return Envelope{State: "dead", Error: "session not found: " + id}
 	}
 	state, prompt, code := computeState(sess)
-	return Envelope{State: state, Prompt: prompt, ExitCode: code, Held: sess.held()}
+	env := Envelope{State: state, Prompt: prompt, ExitCode: code, Held: sess.held()}
+	if state == "dead" {
+		_, env.Error = sess.snapshotStatus()
+	}
+	return env
+}
+
+// exitReasonMax 是就绪前退出时保留的输出上限（字节），只取末尾。
+const exitReasonMax = 512
+
+// exitReason 把子进程最后的输出整理成一行可读原因：去转义、去首尾空白、只留末尾 exitReasonMax 字节。
+func exitReason(tail string) string {
+	s := strings.TrimSpace(interp.StripANSI(tail))
+	if len(s) > exitReasonMax {
+		s = s[len(s)-exitReasonMax:]
+	}
+	if s == "" {
+		return "(no output)"
+	}
+	return s
 }
 
 // Close 关会话。

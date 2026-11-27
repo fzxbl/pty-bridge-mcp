@@ -88,3 +88,22 @@ func TestProcTranscriptWriteThrough(t *testing.T) {
 		t.Fatalf("transcript missing output: %q", string(b))
 	}
 }
+
+// TestProcExitTailKeepsLastOutput 验证子进程退出后日志已关闭，ExitTail 仍能给出退出前的最后输出
+// （供「就绪前退出」时报告原因）。
+func TestProcExitTailKeepsLastOutput(t *testing.T) {
+	p, err := NewProcSession(filepath.Join(t.TempDir(), "s.raw"), 1<<20, "sh", "-c", "echo last-words; exit 3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !p.IsDead() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !p.IsDead() {
+		t.Fatal("process should be dead")
+	}
+	if got := p.ExitTail(); !strings.Contains(got, "last-words") {
+		t.Fatalf("ExitTail = %q, want it to contain last-words", got)
+	}
+}

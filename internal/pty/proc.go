@@ -22,7 +22,11 @@ type ProcSession struct {
 	lastByte time.Time
 	dead     bool
 	log      *oplog.Log
+	exitTail string // 子进程退出、日志关闭前留存的末尾输出（见 ExitTail）
 }
+
+// exitTailBytes 是子进程退出时留存的末尾输出上限。
+const exitTailBytes = 2048
 
 // PTY 默认窗口：故意设很宽，避免模型的宽输出被终端宽度硬换行污染；
 // 人工接管时会临时同步成浏览器终端尺寸（vim/top 才能正确绘制），退出接管后恢复此默认值。
@@ -77,7 +81,10 @@ func NewProcSession(logPath string, cacheBytes int, name string, args ...string)
 				p.mu.Unlock()
 			}
 			if rerr != nil {
+				// 关日志前先留存末尾输出：关闭后 Tail 读为空，而「就绪前退出」需要它报告原因。
+				tail := string(p.log.Tail(exitTailBytes))
 				p.mu.Lock()
+				p.exitTail = tail
 				p.dead = true
 				p.mu.Unlock()
 				_ = p.log.Close()
@@ -134,6 +141,13 @@ func (p *ProcSession) LastByteTime() time.Time {
 }
 
 // IsDead 报告后台 reader 是否已因 EOF/错误退出（子进程/PTY 终止）。
+// ExitTail 返回子进程退出时留存的末尾输出（最多 exitTailBytes 字节）；进程仍存活时为空。
+func (p *ProcSession) ExitTail() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.exitTail
+}
+
 func (p *ProcSession) IsDead() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

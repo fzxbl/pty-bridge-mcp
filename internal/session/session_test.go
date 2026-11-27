@@ -525,3 +525,34 @@ func TestHardResetAdvancesDeliveredNotZero(t *testing.T) {
 		t.Fatalf("post-hard-reset output=%q (state=%q)", env.Output, env.State)
 	}
 }
+
+// TestOpenedCommandExitBeforeReadyIsDeadWithReason 验证子进程在就绪（哨兵出现）前退出时，
+// 会话立即变 dead 并保留去掉转义的最后输出作为原因，而不是卡在 loading 直到就绪超时。
+func TestOpenedCommandExitBeforeReadyIsDeadWithReason(t *testing.T) {
+	config.Load("")
+	InitStore(10)
+	id := newSessionID()
+	_, err := startSessionTracked(id, "", "local", "sh",
+		[]string{"-c", `printf '\033[?2004h'; echo boom-reason >&2; exit 3`}, "", "cap-exit-before-ready")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var env Envelope
+	for time.Now().Before(deadline) {
+		env = Status(id)
+		if env.State == "dead" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if env.State != "dead" {
+		t.Fatalf("state = %q after 2s, want dead", env.State)
+	}
+	if !strings.Contains(env.Error, "boom-reason") {
+		t.Fatalf("error = %q, want it to contain the process output", env.Error)
+	}
+	if strings.Contains(env.Error, "\033") {
+		t.Fatalf("error must be ANSI-stripped, got %q", env.Error)
+	}
+}
