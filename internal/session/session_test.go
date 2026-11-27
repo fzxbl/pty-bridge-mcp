@@ -556,3 +556,30 @@ func TestOpenedCommandExitBeforeReadyIsDeadWithReason(t *testing.T) {
 		t.Fatalf("error must be ANSI-stripped, got %q", env.Error)
 	}
 }
+
+// TestSendAfterProcessExitReturnsDeadImmediately 回归：就绪后会话首进程退出（远端 exit、ssh 断开），
+// 后续 Send 应立即返回 dead，而不是往已死的 PTY 写入再干等 waitSettled 到超时。
+func TestSendAfterProcessExitReturnsDeadImmediately(t *testing.T) {
+	id, err := OpenLocalForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Close(id)
+	deadline := time.Now().Add(10 * time.Second)
+	for Status(id).State != "idle" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	Send(id, "exit", 2000)
+	deadline = time.Now().Add(3 * time.Second)
+	for !theStore.get(id).getProc().IsDead() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	start := time.Now()
+	env := Send(id, "true", 30000)
+	if env.State != "dead" {
+		t.Fatalf("send after exit state = %q, want dead", env.State)
+	}
+	if el := time.Since(start); el > time.Second {
+		t.Fatalf("send after exit took %v, want immediate", el)
+	}
+}

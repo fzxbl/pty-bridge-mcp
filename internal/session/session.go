@@ -200,7 +200,8 @@ func Send(id, input string, waitMs int) Envelope {
 	defer sess.mu.Unlock()
 	sess.touch()
 	proc := sess.getProc()
-	if proc == nil {
+	// 首进程已退出（远端 exit、ssh 断开）：写入无人读，waitSettled 只会干等到超时。
+	if proc == nil || proc.IsDead() {
 		return Envelope{State: "dead", Error: "no live process"}
 	}
 	start := proc.Len()
