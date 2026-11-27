@@ -2,6 +2,7 @@ package session
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/fzxbl/terminal-mcp/internal/config"
 )
@@ -10,7 +11,8 @@ import (
 //
 //	mode=local: 直接跑 shell/command（command 为空则用 default_shell）；配置了 resource_limit_cmd 时
 //	            自定义命令以 sh -c '<limit>; exec sh -c "$1"' sh <command> 启动，限额先于命令生效
-//	mode=ssh:   ssh <ssh_opts> <ssh_user>@<host> 'TERM=xterm-256color bash --norc --noprofile'
+//	mode=ssh:   ssh <ssh_opts> -- <ssh_user>@<host> 'TERM=xterm-256color bash --norc --noprofile'
+//	            （"--" 让 target 永不被 ssh 当作选项解析；host 的合法性由 Open 经 validSSHHost 先行校验）
 //	            若配置了 ssh_login_prologue，则以 sh -c '<prologue> </dev/null && exec "$@"' 包一层，
 //	            让鉴证在本地同一 PTY 会话内先完成、再 exec 进 ssh（不残留本地交互 shell）。
 //
@@ -34,10 +36,10 @@ func BuildStartArgs(mode, hostOrCommand string) (string, []string) {
 			inner := "{ " + prologue + "; } </dev/null && exec \"$@\""
 			args := []string{"-c", inner, "sh", "ssh"}
 			args = append(args, sshOpts...)
-			args = append(args, target, remoteRun)
+			args = append(args, "--", target, remoteRun)
 			return "sh", args
 		}
-		args := append(sshOpts, target, remoteRun)
+		args := append(sshOpts, "--", target, remoteRun)
 		return "ssh", args
 	default: // local
 		if hostOrCommand != "" {
@@ -52,4 +54,19 @@ func BuildStartArgs(mode, hostOrCommand string) (string, []string) {
 		}
 		return c.DefaultShell, []string{"--norc", "--noprofile"}
 	}
+}
+
+// validSSHHost 判定 ssh 目标是否可安全交给 ssh：非空、不以 "-" 开头（否则会被当作
+// 选项，如 -oProxyCommand=... 可在本机执行任意命令）、不含空白或控制字符。
+// 不限制主机范围：host、user@host、IP、[IPv6] 均可。
+func validSSHHost(h string) bool {
+	if h == "" || h[0] == '-' {
+		return false
+	}
+	for _, r := range h {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }

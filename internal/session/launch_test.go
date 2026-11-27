@@ -87,3 +87,36 @@ func TestOpenLocalDisabled(t *testing.T) {
 		t.Fatal("ssh without host should still error")
 	}
 }
+
+func TestValidSSHHost(t *testing.T) {
+	for _, h := range []string{"host", "u@host", "10.0.0.1", "[::1]", "h.example.com"} {
+		if !validSSHHost(h) {
+			t.Errorf("validSSHHost(%q) = false, want true", h)
+		}
+	}
+	for _, h := range []string{"", "-oProxyCommand=sh", "-p22", "a b", "a\tb", "a\nb", "a\x00b"} {
+		if validSSHHost(h) {
+			t.Errorf("validSSHHost(%q) = true, want false", h)
+		}
+	}
+}
+
+// TestBuildStartArgsSSHInsertsDoubleDash 验证 ssh 参数在 target 前有 "--"，
+// 使 target 永远不会被 ssh 当作选项解析。
+func TestBuildStartArgsSSHInsertsDoubleDash(t *testing.T) {
+	c := config.Load("")
+	c.SSHUser = ""
+	_, args := BuildStartArgs("ssh", "host1")
+	n := len(args)
+	if n < 3 || args[n-3] != "--" || args[n-2] != "host1" {
+		t.Fatalf("want [... -- host1 remoteRun], got %v", args)
+	}
+	oldProl := c.SSHLoginPrologue
+	c.SSHLoginPrologue = "true"
+	defer func() { c.SSHLoginPrologue = oldProl }()
+	_, args = BuildStartArgs("ssh", "host1")
+	n = len(args)
+	if n < 3 || args[n-3] != "--" || args[n-2] != "host1" {
+		t.Fatalf("prologue: want [... -- host1 remoteRun], got %v", args)
+	}
+}

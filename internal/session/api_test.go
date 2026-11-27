@@ -174,3 +174,16 @@ func TestReachableHostPort(t *testing.T) {
 		t.Fatalf("wildcard host should be resolved to a concrete IP, got %q", got)
 	}
 }
+
+func TestOpenRejectsOptionLikeHost(t *testing.T) {
+	config.Load("")
+	InitStore(10)
+	for _, h := range []string{"-oProxyCommand=sh -c id", "a b", "a\tb", "a\nb", "-p22"} {
+		if _, err := Open("ssh", "", h, ""); err == nil {
+			t.Errorf("Open(ssh, %q) err = nil, want rejection", h)
+		}
+	}
+	if n := len(List()); n != 0 {
+		t.Fatalf("rejected opens must not create sessions, got %d", n)
+	}
+}

@@ -146,6 +146,9 @@ func Open(mode, command, host, owner string) (map[string]string, error) {
 	if mode == "ssh" && host == "" {
 		return nil, fmt.Errorf("mode=ssh requires a non-empty host")
 	}
+	if mode == "ssh" && !validSSHHost(host) {
+		return nil, fmt.Errorf("invalid ssh host %q: must not start with '-' or contain whitespace/control characters", host)
+	}
 	hostOrCommand := command
 	if mode == "ssh" {
 		hostOrCommand = host
