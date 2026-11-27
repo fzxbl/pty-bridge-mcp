@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fzxbl/terminal-mcp/internal/config"
 )
@@ -185,5 +186,65 @@ func TestOpenRejectsOptionLikeHost(t *testing.T) {
 	}
 	if n := len(List()); n != 0 {
 		t.Fatalf("rejected opens must not create sessions, got %d", n)
+	}
+}
+
+// argvProbe 启动后先把收到的位置参数以 | 分隔打印，再 exec 成 bash 以便就绪（哨兵注入）。
+var argvProbe = []string{"-c", `printf 'ARGV:%s|' "$@"; echo; exec bash --norc --noprofile`, "sh", "a b", `c"d`, "$(id)"}
+
+const argvProbeWant = `ARGV:a b|ARGV:c"d|ARGV:$(id)|`
+
+func waitReady(t *testing.T, id string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := Status(id).State; st == "idle" {
+			return
+		} else if st == "dead" {
+			t.Fatalf("session died: %+v", Status(id))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("session %s not ready: %+v", id, Status(id))
+}
+
+func TestOpenArgvPassesArgsVerbatim(t *testing.T) {
+	config.Load("")
+	InitStore(10)
+	res, err := OpenArgv("sh", argvProbe, "owner-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"session_id", "session_key", "state", "terminal_url"} {
+		if res[k] == "" {
+			t.Fatalf("result missing %s: %v", k, res)
+		}
+	}
+	id := res["session_id"]
+	defer Close(id)
+	waitReady(t, id)
+	if raw := theStore.get(id).getProc().Tail(1 << 16); !strings.Contains(raw, argvProbeWant) {
+		t.Fatalf("argv not passed verbatim; raw output: %q", raw)
+	}
+}
+
+func TestOpenArgvHardReopensSameArgv(t *testing.T) {
+	config.Load("")
+	InitStore(10)
+	res, err := OpenArgv("sh", argvProbe, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := res["session_id"]
+	defer Close(id)
+	waitReady(t, id)
+	env := Control(id, "hard")
+	if env.State == "dead" {
+		t.Fatalf("hard reopen died: %+v", env)
+	}
+	waitReady(t, id)
+	raw := theStore.get(id).getProc().Tail(1 << 16)
+	if !strings.Contains(raw, argvProbeWant) {
+		t.Fatalf("hard must reopen with the same argv; raw output: %q", raw)
 	}
 }

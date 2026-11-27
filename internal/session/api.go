@@ -154,6 +154,22 @@ func Open(mode, command, host, owner string) (map[string]string, error) {
 		hostOrCommand = host
 	}
 	name, args := BuildStartArgs(mode, hostOrCommand)
+	return openStarted(host, mode, name, args, owner)
+}
+
+// OpenArgv 以宿主给定的 argv 起一个 local 会话（不经 shell 解析，hard 按同一 argv 重开），
+// 返回值与 Open 相同。供嵌入宿主用受控程序作会话首进程（如自身二进制的桥接子命令）。
+// 它是 Go API 而非 MCP 工具，因此不受 disable_local_mode 约束；argv 的可信由调用方负责。
+func OpenArgv(name string, args []string, owner string) (map[string]string, error) {
+	if name == "" {
+		return nil, fmt.Errorf("OpenArgv requires a non-empty program name")
+	}
+	n, a := BuildArgvStart(name, args)
+	return openStarted("", "local", n, a, owner)
+}
+
+// openStarted 生成会话 id 与一次性 capability 并启动会话，返回 Open/OpenArgv 共用的结果。
+func openStarted(host, mode, name string, args []string, owner string) (map[string]string, error) {
 	id := newSessionID()
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {

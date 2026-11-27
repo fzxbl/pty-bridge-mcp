@@ -70,3 +70,15 @@ func validSSHHost(h string) bool {
 	}
 	return true
 }
+
+// BuildArgvStart 构造 argv 会话（OpenArgv）的 exec name+args。未配置 resource_limit_cmd 时原样返回；
+// 配置时以 sh -c '<limit>\nexec "$@"' sh <name> <args...> 启动：限额先于程序生效，argv 经位置参数
+// 透传，不被二次解析。
+func BuildArgvStart(name string, args []string) (string, []string) {
+	rl := strings.TrimSpace(config.Get().ResourceLimitCmd)
+	if rl == "" {
+		return name, append([]string(nil), args...)
+	}
+	out := []string{"-c", rl + "\nexec \"$@\"", "sh", name}
+	return "sh", append(out, args...)
+}

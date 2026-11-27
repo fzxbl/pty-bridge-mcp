@@ -46,3 +46,24 @@ func TestBuildStartArgsLocalCommandResourceLimitBestEffort(t *testing.T) {
 		t.Fatalf("best-effort limits should still apply and command run, got %q err=%v", out, err)
 	}
 }
+
+func TestBuildArgvStartWithResourceLimit(t *testing.T) {
+	c := config.Load("")
+	name, args := BuildArgvStart("prog", []string{"--a", "b c"})
+	if name != "prog" || len(args) != 2 || args[0] != "--a" || args[1] != "b c" {
+		t.Fatalf("no limit: got %q %v", name, args)
+	}
+	c.ResourceLimitCmd = "ulimit -n 137"
+	defer func() { c.ResourceLimitCmd = "" }()
+	name, args = BuildArgvStart("prog", []string{"--a", "b c"})
+	want := []string{"-c", "ulimit -n 137\nexec \"$@\"", "sh", "prog", "--a", "b c"}
+	if name != "sh" || strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("with limit: got %q %q, want sh %q", name, args, want)
+	}
+	// 限额在 argv 程序启动前生效，argv 原样透传。
+	name, args = BuildArgvStart("sh", []string{"-c", `echo n=$(ulimit -Sn) "$1"`, "sh", "x y"})
+	out, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "n=137 x y" {
+		t.Fatalf("limit/argv not applied: %q err=%v", out, err)
+	}
+}

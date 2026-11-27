@@ -72,6 +72,18 @@ func discardIfNil(w io.Writer) io.Writer {
 	return w
 }
 
+// OpenCommand 以给定 argv 起一个 PTY 会话（local），返回值与 terminal_open 相同
+// （session_id、session_key、state、terminal_url）。程序不经 shell 解析，terminal_control(hard)
+// 按同一 argv 重开。
+//
+// 这是给嵌入宿主用的 Go API，不是 MCP 工具：它不受 disable_local_mode 与
+// Options.DisableLocal 约束，用于宿主以受控程序（如自身二进制的子命令）作为会话首进程，
+// 同时对外关闭任意本地命令。argv 的可信度由调用方负责，切勿把未校验的外部输入拼进 name。
+// owner 为调用方标识，仅作会话元信息（与 X-MCP-USER 同义）。须在 Init 之后调用。
+func OpenCommand(name string, args []string, owner string) (map[string]string, error) {
+	return session.OpenArgv(name, args, owner)
+}
+
 // SetPublicBaseURL sets the outward base address used to build the terminal_url
 // returned by terminal_open, e.g. "https://mcp.example.com" or
 // "http://10.1.2.3:8080". The mount prefix is supplied only to MountWebTerminal.
