@@ -612,8 +612,22 @@ func Status(id string) Envelope {
 const exitReasonMax = 512
 
 // exitReason 把子进程最后的输出整理成一行可读原因：去转义、去首尾空白、只留末尾 exitReasonMax 字节。
+//
+// 启动时写入的初始化脚本会被 PTY 回显（布哨噪声），先逐行剔除与之相同的行，只留子进程自己的输出。
 func exitReason(tail string) string {
-	s := strings.TrimSpace(interp.StripANSI(tail))
+	initLines := map[string]bool{}
+	for _, l := range strings.Split(sessionInitScript(), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			initLines[l] = true
+		}
+	}
+	var kept []string
+	for _, l := range strings.Split(interp.StripANSI(tail), "\n") {
+		if t := strings.TrimSpace(l); t != "" && !initLines[t] {
+			kept = append(kept, t)
+		}
+	}
+	s := strings.Join(kept, "\n")
 	if len(s) > exitReasonMax {
 		s = s[len(s)-exitReasonMax:]
 	}

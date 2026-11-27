@@ -583,3 +583,17 @@ func TestSendAfterProcessExitReturnsDeadImmediately(t *testing.T) {
 		t.Fatalf("send after exit took %v, want immediate", el)
 	}
 }
+
+// TestExitReasonDropsInitScriptEcho 验证就绪前退出的原因不含哨兵初始化脚本的回显（布哨噪声），
+// 只保留子进程自己的输出。
+func TestExitReasonDropsInitScriptEcho(t *testing.T) {
+	config.Load("")
+	tail := sessionInitScript() + "\r\nsiflow-exec: 握手失败: HTTP 404\r\n"
+	got := exitReason(tail)
+	if strings.Contains(got, "PTYSESS") || strings.Contains(got, "PS1=") {
+		t.Fatalf("reason must not contain init script echo, got %q", got)
+	}
+	if got != "siflow-exec: 握手失败: HTTP 404" {
+		t.Fatalf("reason = %q", got)
+	}
+}
