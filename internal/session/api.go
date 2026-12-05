@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/fzxbl/terminal-mcp/internal/config"
 )
@@ -134,6 +135,11 @@ func localIP() string {
 //
 // 用 Status 轮询到 idle/ready 后再交互；terminal_url 供人在浏览器观看并可"人工接管"。
 // owner 在开会话时绑定（调用方标识，取自 X-MCP-USER），作为只读元信息随会话保存，不参与鉴权。
+// open 返回前默认阻塞等待哨兵就绪，最多 openReadyBlockMs：
+//   - 就绪：返回 state=idle（可直接交互，无需先轮询 terminal_status）。
+//   - 握手失败（首进程就绪前退出 / 哨兵超时）：返回 state=dead，并在 "error" 字段带原因；
+//     session_id/terminal_url 仍返回，供调用方 close 或打开网页终端查看。
+//   - 超时仍未定：返回 state=loading，调用方继续用 terminal_status 轮询到 idle。
 func Open(mode, command, host, owner string) (map[string]string, error) {
 	switch mode {
 	case "local", "ssh":
@@ -168,7 +174,11 @@ func OpenArgv(name string, args []string, owner string) (map[string]string, erro
 	return openStarted("", "local", n, a, owner)
 }
 
+// openReadyBlockMs 是 open 同步等待哨兵就绪的最大时长（毫秒）。
+const openReadyBlockMs = 10000
+
 // openStarted 生成会话 id 与一次性 capability 并启动会话，返回 Open/OpenArgv 共用的结果。
+// 返回前总是阻塞等待握手定局（见 awaitReady），最多 openReadyBlockMs。
 func openStarted(host, mode, name string, args []string, owner string) (map[string]string, error) {
 	id := newSessionID()
 	secret := make([]byte, 32)
@@ -179,12 +189,36 @@ func openStarted(host, mode, name string, args []string, owner string) (map[stri
 	if _, err := startSessionTracked(id, host, mode, name, args, owner, capability); err != nil {
 		return nil, err
 	}
-	return map[string]string{
+	res := map[string]string{
 		"session_id":   id,
 		"session_key":  capability,
 		"state":        "loading",
 		"terminal_url": terminalURL(id, capability),
-	}, nil
+	}
+	awaitReady(id, res)
+	return res, nil
+}
+
+// awaitReady 阻塞最多 openReadyBlockMs 等会话离开 loading，把最终对外 state 写回 res；
+// dead 时附带 "error" 原因。握手在后台 goroutine 跑（见 startSession），这里只轮询其结果，
+// 不改动既有异步握手机制。超时仍是 loading，res 原样返回。
+func awaitReady(id string, res map[string]string) {
+	sess := theStore.get(id)
+	if sess == nil {
+		return
+	}
+	deadline := time.Now().Add(openReadyBlockMs * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if st, errMsg := sess.snapshotStatus(); st != "loading" {
+			state, _, _ := computeState(sess)
+			res["state"] = state
+			if state == "dead" && errMsg != "" {
+				res["error"] = errMsg
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // Authorize checks the per-session bearer capability. Possession of the one-time
@@ -200,15 +234,12 @@ func List() []map[string]string {
 	}
 	var out []map[string]string
 	for _, s := range theStore.list() {
-		st, _ := s.snapshotStatus()
-		if st == "closed" {
+		if st, _ := s.snapshotStatus(); st == "closed" {
 			continue
 		}
-		if st == "ready" {
-			if live, _, _ := computeState(s); live == "dead" {
-				st = "dead"
-			}
-		}
+		// 与 terminal_status 同源：computeState 把内部 ready 翻译成对外 idle/running，
+		// loading/dead 原样返回（含 proc 已退出 → dead 的收敛）。List 不再暴露内部词 "ready"。
+		state, _, _ := computeState(s)
 		held := "false"
 		if s.held() {
 			held = "true"
@@ -217,7 +248,7 @@ func List() []map[string]string {
 			"session_id":   s.ID,
 			"owner":        s.Owner,
 			"host":         s.Host,
-			"status":       st,
+			"status":       state,
 			"idle_seconds": strconv.Itoa(int(s.idleSince().Seconds())),
 			"held":         held,
 		})
