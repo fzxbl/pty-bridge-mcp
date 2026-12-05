@@ -171,7 +171,11 @@ func capBlock(ms int, def int) time.Duration {
 }
 
 // waitSettled 轮询直到静默且末尾停在提示符，或超时。
-func waitSettled(proc *pty.ProcSession, deadline time.Time) {
+// waitSettled 等命令结束：静默 ≥ QuietWindow 且 since 偏移之后的输出停在已知提示符。
+// 关键是只在 proc.Since(since) 里找提示符，而非整段 tail——Send 传写入命令前的偏移，
+// 这样远端 PTY 回显有网络延迟（如 siflow pod 的 WebSocket 终端）时，本条命令回显到达前
+// tail 仍停在上一条命令遗留的提示符，也不会被误判为本条已结束而秒退、吐空输出。
+func waitSettled(proc *pty.ProcSession, since int64, deadline time.Time) {
 	quiet := time.Duration(config.Get().QuietWindowMs) * time.Millisecond
 	for time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
@@ -180,11 +184,21 @@ func waitSettled(proc *pty.ProcSession, deadline time.Time) {
 			return
 		}
 		if time.Since(proc.LastByteTime()) >= quiet {
-			if _, _, _, ok := interp.DetectPromptAtTail(proc.Tail(4096)); ok {
+			if _, _, _, ok := interp.DetectPromptAtTail(proc.Since(since)); ok {
 				return
 			}
 		}
 	}
+}
+
+// tailWindowStart 返回「最近约 4096 字节」的起始偏移，供被动观察（Read）沿用原先
+// Tail(4096) 的「当前是否停在提示符」语义——它自身不写入命令，不存在待回显窗口。
+func tailWindowStart(proc *pty.ProcSession) int64 {
+	off := proc.Len() - 4096
+	if off < 0 {
+		off = 0
+	}
+	return off
 }
 
 // Send 向会话输入 input，最多等 waitMs（封顶）。返回本次输入产生的新增输出 + 状态。
@@ -221,7 +235,8 @@ func Send(id, input string, waitMs int) Envelope {
 		// 远端提示符晚到也能等到），不像 waitQuiet 一遇静默就退。非切换命令保持原 waitSettled 行为不变。
 		waitForShellPromptSince(proc, start, deadline)
 	} else {
-		waitSettled(proc, deadline)
+		// since=start：只认本条命令写入后出现的提示符，避免命中上一条遗留的提示符。
+		waitSettled(proc, start, deadline)
 	}
 	// 命令跑完后按尾部形态决定去向（仅切换候选走这套）：
 	//   - 已到自家哨兵提示符：切换完成，清 pendingSwitch。
@@ -309,7 +324,8 @@ func Read(id string, a ReadArgs) Envelope {
 	}
 	sess.touch()
 	if a.WaitMs > 0 {
-		waitSettled(proc, time.Now().Add(capBlock(a.WaitMs, 500)))
+		// 被动观察：沿用原先 Tail(4096) 的「当前是否停在提示符」语义（Read 不写入命令）。
+		waitSettled(proc, tailWindowStart(proc), time.Now().Add(capBlock(a.WaitMs, 500)))
 	}
 	state, prompt, code := computeState(sess)
 	heldNow := sess.held()
